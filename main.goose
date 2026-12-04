@@ -341,8 +341,8 @@ fn main() {
                                      gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
     // setup
-    let game_state = GameState { .. };
-    let tower = Tower { .. };
+    var game_state = GameState { .. };
+    var tower = Tower { .. };
 
     let bullets:     Bullet[>..] = [];
     let tower_scale: f32         = 0.15;
@@ -390,7 +390,19 @@ fn main() {
 
         // pause game
         if gfx::key_pressed("Space") {
-            if game_state.tokens == 0 {
+            if game_state.game_over {
+                // reset game
+                game_state = GameState { .. };
+                tower = Tower { .. };
+                bullets.clear();
+                enemies.clear();
+                explosions.clear();
+                spawn_delay = 1.5;
+                spawn_timer = spawn_delay;
+                spawn_slot = 0;
+                enemies_killed = 0;
+            }
+            else if game_state.tokens == 0 {
                 game_state.paused = !game_state.paused;
             }
         }
