@@ -1,3 +1,4 @@
+import ui;
 import std;
 import vec;
 import gfx;
@@ -265,6 +266,12 @@ struct Enemy {
     health: f32 = 100.0,
 }
 
+struct GameState {
+    paused: bool = true,
+    level:  u32  = 1,
+    health: f32  = 100.0,
+}
+
 fn main() {
     guard gfx::open("Comicazi Aliens", 800, 600, gfx::WINDOW_RESIZABLE) else {
         print(gfx::error());
@@ -288,6 +295,8 @@ fn main() {
                                          embed_shader("frag", explosion_fragment),
                                          gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
+    let game_state = GameState { .. };
+
     let bullets: Bullet[>..] = [];
     var aim = float4 { 1.57, 0.0, 0.0, 0.0 }; // 1.57 = up
     let rotation_speed = 0.06;
@@ -307,7 +316,27 @@ fn main() {
 
     var explosions: float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
 
+    // ui
+    let hud = ui::create(13.0, 2.0);
+    if hud.id == 0 { abort(ui::error()); }
+    var style = ui::style(hud);
+    style.window.fixed_background = ui::style_item_hide();
+    ui::set_style(hud, style);
+
     while gfx::frame() {
+        ui::input_from_gfx(hud);
+        if ui::begin(hud, "HUD", ui::rect(0, 0, 320, 80),
+                     ui::WINDOW_NO_INPUT | ui::WINDOW_NO_SCROLLBAR) {
+            // ui::draw_text(hud, ui::rect(12, 12, 280, 24), stats,
+            //               ui::font(hud), ui::Color { 0, 0, 0, 0 },
+            //               ui::Color { 255, 255, 255, 255 });
+            ui::layout_row_dynamic(hud, 15.0, 1);
+            ui::label(hud, str("Level: ", game_state.level), ui::TEXT_ALIGN_LEFT);
+            ui::layout_row_dynamic(hud, 15.0, 1);
+            ui::label(hud, str("Health: ", game_state.health), ui::TEXT_ALIGN_LEFT);
+        }
+        ui::end(hud);
+
         let size = gfx::screen_size();
         let squash = (1.0) * size.y / size.x;
 
@@ -476,7 +505,9 @@ fn main() {
         }
 
         gfx::end_pass();
+        ui::render(hud);
     }
+    ui::destroy(hud);
 }
 
 fn collision(ax: f64, ay: f64, bx: f64, by: f64, hit_radius: f64) -> bool {
