@@ -1,0 +1,490 @@
+import std;
+import vec;
+import gfx;
+
+let tex_vertex = """
+    layout(set = 1, binding = 0) uniform Place { vec4 offset; };
+    layout(set = 1, binding = 1) uniform Screen { vec4 screen; };
+    layout(location = 0) out vec2 uv;
+
+    void main() {
+        vec2 corners[6] = vec2[6](
+            vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2( 0.5, 0.5),
+            vec2(-0.5, -0.5), vec2(0.5,  0.5), vec2(-0.5, 0.5));
+        vec2 c = corners[gl_VertexIndex];
+        uv = vec2(c.x + 0.5, 0.5 - c.y);
+        vec2 shape = c * offset.z;
+        shape.x *= screen.x;               // undo the stretching
+        gl_Position = vec4(shape + offset.xy, 0.0, 1.0);
+    }
+    """;
+
+let explosion_fragment = """
+    layout(set = 3, binding = 0) uniform Explosion { vec4 info; };
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 result;
+
+    float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+    }
+
+    float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+
+    float fbm(vec2 p) {
+        float v = 0.0;
+        float amp = 0.55;
+        for (int i = 0; i < 4; i++) {
+            v += amp * vnoise(p);
+            p = p * 2.15 + vec2(1.7, -2.3);
+            amp *= 0.5;
+        }
+        return v;
+    }
+
+    void main() {
+        vec2 p = vec2(uv.x - 0.5, 0.5 - uv.y) * 2.0;
+        float t = clamp(info.y, 0.0, 1.0);
+        float fiery = step(0.5, info.z);
+
+        // rise and churn upward as the explosion burns out
+        vec2 flow = p * mix(2.6, 3.4, fiery) - vec2(0.0, (1.0 - t) * mix(1.4, 2.5, fiery));
+        float n1 = fbm(flow + vec2(t * 2.0, -t * 3.5));
+        float n2 = fbm(flow * 1.8 - vec2(t * 2.5, t * 2.0));
+
+        // stretch upward slightly so flames lick rather than form a flat circle
+        vec2 flame_p = vec2(p.x, p.y - (1.0 - t) * 0.25 * fiery);
+        float r = length(flame_p) + (n1 - 0.5) * mix(0.32, 0.52, fiery) + (n2 - 0.5) * 0.18;
+
+        float radius = mix(0.55, 0.75, fiery) * (0.45 + 0.65 * (1.0 - t));
+        float fire = clamp((1.0 - r / radius) * (0.7 + n1 * 0.9), 0.0, 1.0);
+        fire = pow(fire, mix(1.4, 1.15, fiery));
+
+        vec3 deep_red = vec3(0.75, 0.08, 0.02);
+        vec3 orange = vec3(1.0, 0.36, 0.04);
+        vec3 yellow = vec3(1.0, 0.82, 0.18);
+        vec3 white = vec3(1.0, 0.98, 0.88);
+
+        vec3 col = mix(deep_red, orange, smoothstep(0.08, 0.45, fire));
+        col = mix(col, yellow, smoothstep(0.42, 0.78, fire));
+        col = mix(col, white, smoothstep(0.75, 1.0, fire) * fiery);
+
+        float alpha = clamp(fire * smoothstep(0.0, 0.25, t) * 1.4, 0.0, 1.0);
+        result = vec4(col * (1.0 + fire * mix(0.6, 1.3, fiery)), alpha);
+    }
+    """;
+
+let enemy_fragment = """
+    layout(set = 3, binding = 0) uniform Enemy { vec4 aim; };
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 result;
+
+    float rbox(vec2 p, vec2 h, float r) {
+        vec2 d = abs(p) - h + r;
+        return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+    }
+
+    float fill(float d) {
+        return 1.0 - smoothstep(-0.002, 0.002, d);
+    }
+
+    vec4 paint(vec4 under, float d, vec3 color, vec2 p) {
+        vec3 shaded = color * (1.0 + (p.y - p.x) * 0.9);
+        shaded = mix(shaded, shaded * 1.5, fill(abs(d + 0.016) - 0.004));
+        under = mix(under, vec4(0.02, 0.03, 0.06, 1.0), fill(d - 0.012));
+        return mix(under, vec4(shaded, 1.0), fill(d));
+    }
+
+    vec4 light(vec4 under, float d, vec3 neon) {
+        float glow = exp(-max(d, 0.0) * 55.0) * 0.55;
+        under = mix(under, vec4(neon, 1.0), glow);
+        return mix(under, vec4(mix(neon, vec3(1.0), 0.35), 1.0), fill(d));
+    }
+
+    void main() {
+        vec2 p = vec2(uv.x - 0.5, 0.5 - uv.y);
+        vec3 red_neon = vec3(1.0, 0.2, 0.15);
+        vec4 c = vec4(0.0);
+
+        float co = cos(aim.x);
+        float si = sin(aim.x);
+        vec2 r = vec2(co * p.x + si * p.y, -si * p.x + co * p.y);
+        vec2 m = vec2(r.x, abs(r.y));
+
+        c = paint(c, rbox(r, vec2(0.14, 0.09), 0.025), vec3(0.35, 0.15, 0.18), r);
+        c = paint(c, rbox(m - vec2(-0.04, 0.11), vec2(0.08, 0.03), 0.01), vec3(0.55, 0.20, 0.18), r);
+        c = light(c, rbox(r - vec2(0.06, 0.0), vec2(0.025, 0.045), 0.01), red_neon);
+
+        result = c;
+    }
+    """;
+
+let missle_fragment = """
+    layout(set = 3, binding = 0) uniform Projectile { vec4 aim; };
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 result;
+
+    float rbox(vec2 p, vec2 h, float r) {
+        vec2 d = abs(p) - h + r;
+        return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+    }
+
+    float fill(float d) {
+        return 1.0 - smoothstep(-0.002, 0.002, d);
+    }
+
+    vec4 paint(vec4 under, float d, vec3 color, vec2 p) {
+        vec3 shaded = color * (1.0 + (p.y - p.x) * 0.9);
+        shaded = mix(shaded, shaded * 1.5, fill(abs(d + 0.016) - 0.004));
+        under = mix(under, vec4(0.02, 0.03, 0.06, 1.0), fill(d - 0.012));
+        return mix(under, vec4(shaded, 1.0), fill(d));
+    }
+
+    vec4 light(vec4 under, float d, vec3 neon) {
+        float glow = exp(-max(d, 0.0) * 55.0) * 0.55;
+        under = mix(under, vec4(neon, 1.0), glow);
+        return mix(under, vec4(mix(neon, vec3(1.0), 0.35), 1.0), fill(d));
+    }
+
+    void main() {
+        vec2 p = vec2(uv.x - 0.5, 0.5 - uv.y);
+        vec3 neon = vec3(1.0, 0.6, 0.1);
+        vec4 c = vec4(0.0);
+
+        float co = cos(aim.x);
+        float si = sin(aim.x);
+        vec2 r = vec2(co * p.x + si * p.y, -si * p.x + co * p.y);
+        vec2 m = vec2(r.x, abs(r.y));
+
+        // thruster plume
+        float flame = rbox(r - vec2(-0.16, 0.0), vec2(0.08, 0.024), 0.015);
+        c = light(c, flame, neon);
+
+        // rear fins
+        c = paint(c, rbox(m - vec2(-0.085, 0.045), vec2(0.035, 0.03), 0.01), vec3(0.36, 0.40, 0.32), r);
+
+        // missile body
+        c = paint(c, rbox(r, vec2(0.11, 0.032), 0.015), vec3(0.48, 0.53, 0.40), r);
+
+        // orange warhead
+        c = paint(c, rbox(r - vec2(0.105, 0.0), vec2(0.04, 0.03), 0.025), vec3(0.85, 0.30, 0.15), r);
+
+        // glowing stripe
+        c = light(c, rbox(r - vec2(0.03, 0.0), vec2(0.012, 0.028), 0.005), neon);
+
+        result = c;
+    }
+    """;
+
+let missle_tower_fragment = """
+    layout(set = 3, binding = 0) uniform Turret { vec4 aim; };
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 result;
+    
+    // distance to shapes: negative inside
+    float rbox(vec2 p, vec2 h, float r) {
+        vec2 d = abs(p) - h + r;
+        return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+    }
+    
+    float octagon(vec2 p, float r) {
+        p = abs(p);
+        return max(max(p.x, p.y), (p.x + p.y) * 0.7071) - r;
+    }
+    
+    float fill(float d) {
+        return 1.0 - smoothstep(-0.002, 0.002, d);
+    }
+    
+    // paint a shape with a dark outline and light from the top left
+    vec4 paint(vec4 under, float d, vec3 color, vec2 p) {
+        vec3 shaded = color * (1.0 + (p.y - p.x) * 0.9);
+        shaded = mix(shaded, shaded * 1.5, fill(abs(d + 0.016) - 0.004));
+        under = mix(under, vec4(0.02, 0.03, 0.06, 1.0), fill(d - 0.012));
+        return mix(under, vec4(shaded, 1.0), fill(d));
+    }
+    
+    vec4 light(vec4 under, float d, vec3 neon) {
+        float glow = exp(-max(d, 0.0) * 55.0) * 0.55;
+        under = mix(under, vec4(neon, 1.0), glow);
+        return mix(under, vec4(mix(neon, vec3(1.0), 0.35), 1.0), fill(d));
+    }
+    
+    void main() {
+        vec2 p = vec2(uv.x - 0.5, 0.5 - uv.y);
+        vec3 neon = vec3(1.0, 0.6, 0.1);
+        vec4 c = vec4(0.0);
+        float co = cos(aim.x);
+        float si = sin(aim.x);
+        vec2 r = vec2(co * p.x + si * p.y, -si * p.x + co * p.y);
+        vec2 m = vec2(r.x, abs(r.y));
+    
+        // square platform
+        c = paint(c, rbox(p, vec2(0.41), 0.09), vec3(0.17, 0.20, 0.17), p);
+        c = light(c, rbox(abs(p) - vec2(0.33), vec2(0.025), 0.025), neon);
+    
+        // launcher with two pods of missiles
+        c = paint(c, length(p) - 0.27, vec3(0.25, 0.29, 0.24), p);
+        c = paint(c, rbox(r, vec2(0.07, 0.2), 0.02), vec3(0.36, 0.40, 0.32), p);
+        c = paint(c, rbox(m - vec2(0.02, 0.2), vec2(0.22, 0.11), 0.03), vec3(0.48, 0.53, 0.40), p);
+        vec2 t = vec2(m.x - 0.245, abs(m.y - 0.2) - 0.05);
+        c = paint(c, length(t) - 0.034, vec3(0.85, 0.30, 0.15), p);
+        c = light(c, rbox(m - vec2(-0.11, 0.2), vec2(0.012, 0.07), 0.01), neon);
+        c = light(c, length(r) - 0.035, neon);
+
+        if (aim.y > 0.001) {
+        float r_flash = 0.04 + 0.05 * aim.y;
+        float flash_top = length(r - vec2(0.28, 0.2)) - r_flash;
+        float flash_bot = length(r - vec2(0.28, -0.2)) - r_flash;
+        float flash_d = min(flash_top, flash_bot);
+        c = light(c, flash_d, neon) + vec4(neon * aim.y * 0.35, 0.0);
+    }
+    
+        result = c;
+    }
+    """;
+
+struct Bullet {
+    pos: float4,
+    hit: bool,
+    dmg: f32 = 40.0,
+}
+
+struct Enemy {
+    pos:    float4,
+    health: f32 = 100.0,
+}
+
+fn main() {
+    guard gfx::open("Comicazi Aliens", 800, 600, gfx::WINDOW_RESIZABLE) else {
+        print(gfx::error());
+        return;
+    }
+    defer gfx::close();
+
+    let tower_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
+                               embed_shader("frag", missle_tower_fragment),
+                               gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
+
+    let missile_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
+                                     embed_shader("frag", missle_fragment),
+                                     gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
+
+    let enemy_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
+                                     embed_shader("frag", enemy_fragment),
+                                     gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
+
+    let explosion_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
+                                         embed_shader("frag", explosion_fragment),
+                                         gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
+
+    let bullets: Bullet[>..] = [];
+    var aim = float4 { 1.57, 0.0, 0.0, 0.0 }; // 1.57 = up
+    let rotation_speed = 0.06;
+    let missile_speed = 0.03;
+    var pod_side: f32 = 1.0; // alternates +1.0 / -1.0
+    let tower_scale: f32 = 0.15;
+    var flash: f32 = 0.0;
+
+    var enemies: Enemy[>..] = [];
+    let spawn_delay = 60;
+    var spawn_timer: i32 = 0;
+    var spawn_slot:  i32 = 0;
+    let enemy_speed: f32 = 0.012;
+
+    let fire_delay = 20;
+    var tower_cooldown = 0;
+
+    var explosions: float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
+
+    while gfx::frame() {
+        let size = gfx::screen_size();
+        let squash = (1.0) * size.y / size.x;
+
+        // auto shoot
+        if tower_cooldown > 0 {
+            tower_cooldown -= 1;
+        }
+
+        let tower_range = 1.0;
+        var tower_target: Enemy? = null;
+        for &e in enemies {
+            let ex = e.pos.x / squash;
+            let ey = e.pos.y;
+            if sqrt(ex * ex + ey * ey) < tower_range {
+                tower_target .= e;
+                break;
+            }
+        }
+        if tower_target {
+            let target_x = tower_target.pos.x / squash;
+            let target_y = tower_target.pos.y;
+            let desired = atan2(target_y, target_x);
+
+            // wrap angle difference into [-pi, pi] so it takes the shortest turn
+            var diff = desired - aim.x;
+            while diff > 3.14159265 { diff -= 6.2831853; }
+            while diff < -3.14159265 { diff += 6.2831853; }
+
+            if abs(diff) <= rotation_speed {
+                aim.x = desired;
+            } else if diff > 0.0 {
+                aim.x += rotation_speed;
+            } else {
+                aim.x -= rotation_speed;
+            }
+
+            if tower_cooldown <= 0 && abs(diff) < 0.25 {
+                let angle = aim.x;
+                let co = cos(angle);
+                let si = sin(angle);
+                let pod_x = 0.245 * tower_scale;
+
+                for side in [-1.0, 1.0] {
+                    let pod_y = side * 0.2 * tower_scale;
+                    let spawn_x = (co * pod_x - si * pod_y) * squash;
+                    let spawn_y = si * pod_x + co * pod_y;
+                    bullets.push(Bullet { pos: float4 { spawn_x as f32, spawn_y as f32, 0.1, angle }, .. });
+                }
+
+                flash = 1.0;
+                tower_cooldown = fire_delay;
+            }
+        }
+        flash = max(0.0, flash - 0.12);
+
+        // movement
+        spawn_timer += 1;
+        if spawn_timer >= spawn_delay {
+            spawn_timer = 0;
+
+            // cycle around the screen perimeter outside [-1.15, 1.15]
+            let edge_angle = (spawn_slot) * 1.1;
+            spawn_slot += 1;
+
+            let ex = cos(edge_angle) * 1.2 * squash;
+            let ey = sin(edge_angle) * 1.2;
+
+            // angle from enemy position (ex, ey) toward tower at (0, 0)
+            // undo x squash to compute true direction, then face tower
+            let to_tower_x = -ex / squash;
+            let to_tower_y = -ey;
+            let dir = atan2(to_tower_y, to_tower_x);
+
+            enemies.push(Enemy { pos: float4 { ex as f32, ey as f32, 0.12, dir as f32 }, .. });
+        }
+
+        for &e in enemies {
+            e.pos.x += cos(e.pos.w) * enemy_speed * squash;
+            e.pos.y += sin(e.pos.w) * enemy_speed;
+        }
+
+        for &b in bullets {
+            b.pos.x += cos(b.pos.w) * missile_speed * squash;
+            b.pos.y += sin(b.pos.w) * missile_speed;
+        }
+
+        // collision & cleanup
+        let hit_radius:   f32 = 0.08;
+        let tower_radius: f32 = 0.08;
+
+        for bi in 0..bullets.len {
+            let bx = bullets[bi].pos.x / squash;
+            let by = bullets[bi].pos.y;
+
+            for ei in 0..enemies.len {
+                let ex = enemies[ei].pos.x / squash;
+                let ey = enemies[ei].pos.y;
+
+                if collision(bx, by, ex, ey, hit_radius) {
+                    bullets[bi].hit = true;
+                    enemies[ei].health -= bullets[bi].dmg;
+                    explosions.push(float4 { enemies[ei].pos.x, enemies[ei].pos.y, 0.11, 0.65 });
+                }
+            }
+        }
+
+        bullets.retain() {
+            abs(it.pos.x) < 1.2 && abs(it.pos.y) < 1.2 && !it.hit
+        }
+
+        enemies.retain() {
+            var tower_hit = false;
+            let ex = it.pos.x / squash;
+            let ey = it.pos.y;
+            if sqrt(ex * ex + ey * ey) < tower_radius {
+                tower_hit = true;
+            }
+
+            let dead = tower_hit || it.health <= 0.0;
+
+            if dead {
+                explosions.push(float4 { it.pos.x, it.pos.y, 0.22, 1.0 });
+            }
+
+            !dead
+        }
+
+        for &exp in explosions {
+            exp.w -= 0.06;
+            exp.z += 0.008;
+        }
+        explosions.retain() { it.w > 0.0 };
+
+        // render
+        gfx::begin_screen(float4 { 0.0, 0.0, 0.0, 1.0 });
+        gfx::uniforms(gfx::VERTEX, 1, float4 { squash, 0.0, 0.0, 0.0 });
+
+        // Tower
+        gfx::bind(tower_pipeline);
+        gfx::uniforms(gfx::VERTEX, 0, float4 { 0.0, 0.0, tower_scale, 0.0 });
+        gfx::uniforms(gfx::FRAGMENT, 0, float4 { aim.x, flash, 0.0, 0.0 });
+        gfx::draw(6);
+
+        // Missiles
+        gfx::bind(missile_pipeline);
+        for b in bullets {
+            gfx::uniforms(gfx::VERTEX, 0, b.pos);
+            gfx::uniforms(gfx::FRAGMENT, 0, float4 { b.pos.w, 0.0, 0.0, 0.0 });
+            gfx::draw(6);
+        }
+
+        // Enemies
+        gfx::bind(enemy_pipeline);
+        for e in enemies {
+            gfx::uniforms(gfx::VERTEX, 0, e.pos);
+            gfx::uniforms(gfx::FRAGMENT, 0, float4 { e.pos.w, 0.0, 0.0, 0.0 });
+            gfx::draw(6);
+        }
+
+        // Explosion
+        gfx::bind(explosion_pipeline);
+        for exp in explosions {
+            gfx::uniforms(gfx::VERTEX, 0, float4 { exp.x, exp.y, exp.z, 0.0 });
+            gfx::uniforms(gfx::FRAGMENT, 0, float4 { 0.0, exp.w, 0.0, 0.0 });
+            gfx::draw(6);
+        }
+
+        gfx::end_pass();
+    }
+}
+
+fn collision(ax: f64, ay: f64, bx: f64, by: f64, hit_radius: f64) -> bool {
+    let dx = ax - bx;
+    let dy = ay - by;
+    if sqrt(dx * dx + dy * dy) < hit_radius {
+        return true;
+    }
+
+    false
+}
