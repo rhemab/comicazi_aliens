@@ -20,6 +20,24 @@ let tex_vertex = """
     }
     """;
 
+let range_fragment = """
+    layout(set = 3, binding = 0) uniform Range { vec4 info; };
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 result;
+
+    void main() {
+        vec2 p = vec2(uv.x - 0.5, 0.5 - uv.y) * 2.0;
+        float r = length(p);
+        float target_r = info.x;
+        float ring = exp(-abs(r - target_r) * 120.0);
+        float fill = smoothstep(target_r, target_r - 0.05, r) * 0.025;
+        float opacity = 0.5;
+        float alpha = clamp((ring * 0.22 + fill) * opacity, 0.0, 1.0);
+        vec3 col = mix(vec3(0.25, 0.72, 0.95), vec3(0.55, 0.88, 1.0), ring);
+        result = vec4(col * (0.55 + ring * 0.45), alpha);
+    }
+    """;
+
 let explosion_fragment = """
     layout(set = 3, binding = 0) uniform Explosion { vec4 info; };
     layout(location = 0) in vec2 uv;
@@ -255,14 +273,13 @@ let missle_tower_fragment = """
     }
     """;
 
-// tower upgrades
-enum Upgrade {
-    Range,
-    FireRate,
-    Aoe,
-    Dmg,
-    Homing,
-    RotationSpeed,
+// tower upgrades shown as percentages in the ui
+struct Upgrades {
+    dmg:            u32,
+    range:          u32,
+    rotation_speed: u32,
+    missile_speed:  u32,
+    fire_rate:      u32,
 }
 
 struct Bullet {
@@ -278,14 +295,15 @@ struct Enemy {
 struct Tower {
     dmg:            f32 = 30.0,
     health:         f32 = 100.0,
-    range:          f32 = 1.0,
+    range:          f32 = 0.6,
     aim:            float4,
-    rotation_speed: f32 = 0.06,
-    missile_speed:  f32 = 0.03,
+    rotation_speed: f32 = 3.25,
+    missile_speed:  f32 = 0.5,
     fire_rate:      f32 = 0.5,
     flash:          f32 = 0.0,
     pod_side:       f64 = 1.0,
     fire_cooldown:  f64,
+    upgrades:       Upgrades,
 }
 
 struct GameState {
@@ -318,6 +336,10 @@ fn main() {
                                          embed_shader("frag", explosion_fragment),
                                          gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
+    let range_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
+                                     embed_shader("frag", range_fragment),
+                                     gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
+
     // setup
     let game_state = GameState { .. };
     let tower = Tower { .. };
@@ -326,14 +348,15 @@ fn main() {
     let tower_scale: f32         = 0.15;
 
     let enemies: Enemy[>..] = [];
-    var spawn_delay: f64 = 1.0;
+    var spawn_delay: f64 = 1.5;
     var spawn_timer: f64 = spawn_delay;
     var spawn_slot:  i32 = 0;
-    let enemy_speed: f32 = 0.006;
+    let enemy_speed: f32 = 0.25;
 
     let explosions: float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
 
     var enemies_killed: u32 = 0;
+    var spawn_seed:     u32 = 1337;
 
     // ui
     let ui_scale = 2.0;
@@ -361,7 +384,8 @@ fn main() {
             game_state.level++;
             game_state.tokens++;
             enemies_killed = 0;
-            spawn_delay -= spawn_delay * 0.1;
+            spawn_delay -= 0.125;
+            tower.health += 10;
         }
 
         // pause game
@@ -372,7 +396,7 @@ fn main() {
         }
 
         ui::input_from_gfx(hud);
-        if ui::begin(hud, "HUD", ui::rect(0, 0, 800, 800),
+        if ui::begin(hud, "HUD", ui::rect(0, 0, size.x, size.y),
                      ui::WINDOW_NO_SCROLLBAR) {
             ui::layout_row_dynamic(hud, 15.0, 1);
             ui::label(hud, str("Level: ", game_state.level), ui::TEXT_ALIGN_LEFT);
@@ -390,6 +414,7 @@ fn main() {
                 // range
                 ui::layout_row_dynamic(hud, txt_height, cols);
                 if ui::button_label(hud, "+30% Range") {
+                    tower.upgrades.range += 30;
                     tower.range += tower.range * 0.3;
                     game_state.tokens--;
                     game_state.paused = false;
@@ -398,6 +423,7 @@ fn main() {
                 // dmg
                 ui::layout_row_dynamic(hud, txt_height, cols);
                 if ui::button_label(hud, "+20% Damage") {
+                    tower.upgrades.dmg += 20;
                     tower.dmg += tower.dmg * 0.2;
                     game_state.tokens--;
                     game_state.paused = false;
@@ -406,6 +432,7 @@ fn main() {
                 // fire rate
                 ui::layout_row_dynamic(hud, txt_height, cols);
                 if ui::button_label(hud, "+20% Fire Rate") {
+                    tower.upgrades.fire_rate += 20;
                     tower.fire_rate -= 0.1;
                     game_state.tokens--;
                     game_state.paused = false;
@@ -414,11 +441,31 @@ fn main() {
                 // barrel rotation speed
                 ui::layout_row_dynamic(hud, txt_height, cols);
                 if ui::button_label(hud, "+30% Barrel Rotation Speed") {
+                    tower.upgrades.rotation_speed += 30;
                     tower.rotation_speed += tower.rotation_speed * 0.3;
                     game_state.tokens--;
                     game_state.paused = false;
                 }
+
+                // missile speed
+                ui::layout_row_dynamic(hud, txt_height, cols);
+                if ui::button_label(hud, "+20% Missile Speed") {
+                    tower.upgrades.missile_speed += 20;
+                    tower.missile_speed += tower.missile_speed * 0.2;
+                    game_state.tokens--;
+                    game_state.paused = false;
+                }
             }
+
+            let dmg_inc:           u8[] = str("Dmg: +", tower.upgrades.dmg, "% | ");
+            let rng_inc:           u8[] = str("Rng: +", tower.upgrades.range, "% | ");
+            let fire_rate_inc:     u8[] = str("Fire Rate: +", tower.upgrades.fire_rate, "% | ");
+            let rotation_inc:      u8[] = str("Barrel Rotation Speed: +", tower.upgrades.rotation_speed, "% | ");
+            let missile_speed_inc: u8[] = str("Missile Speed: +", tower.upgrades.missile_speed, "% | ");
+            let stats:             u8[] = str(dmg_inc, rng_inc, fire_rate_inc, rotation_inc, missile_speed_inc);
+            ui::draw_text(hud, ui::rect(10.0, size.y / 2.05, size.x, 12.0), stats,
+                          ui::font(hud), ui::Color { 0, 0, 0, 0 },
+                          ui::Color { 255, 255, 255, 255 });
 
             if game_state.paused {
                 let txt = if game_state.game_over {
@@ -439,15 +486,20 @@ fn main() {
                 tower.fire_cooldown -= dt;
             }
 
+            // find next enemy in range
             var tower_target: Enemy? = null;
+            var best_dist = tower.range;
+
             for &e in enemies {
                 let ex = e.pos.x / squash;
                 let ey = e.pos.y;
-                if sqrt(ex * ex + ey * ey) < tower.range {
+                let dist = sqrt(ex * ex + ey * ey);
+                if dist < best_dist {
+                    best_dist = dist;
                     tower_target .= e;
-                    break;
                 }
             }
+
             if tower_target {
                 let target_x = tower_target.pos.x / squash;
                 let target_y = tower_target.pos.y;
@@ -458,12 +510,13 @@ fn main() {
                 while diff > 3.14159265 { diff -= 6.2831853; }
                 while diff < -3.14159265 { diff += 6.2831853; }
 
-                if abs(diff) <= tower.rotation_speed {
+                let rotation_speed = (tower.rotation_speed * dt) as f32;
+                if abs(diff) <= rotation_speed {
                     tower.aim.x = desired;
                 } else if diff > 0.0 {
-                    tower.aim.x += tower.rotation_speed;
+                    tower.aim.x += rotation_speed;
                 } else {
-                    tower.aim.x -= tower.rotation_speed;
+                    tower.aim.x -= rotation_speed;
                 }
 
                 if tower.fire_cooldown <= 0 && abs(diff) < 0.25 {
@@ -490,15 +543,18 @@ fn main() {
             if spawn_timer >= spawn_delay {
                 spawn_timer = 0;
 
-                // cycle around the screen perimeter outside [-1.15, 1.15]
-                let edge_angle = (spawn_slot) * 1.1;
-                spawn_slot += 1;
+                spawn_seed = spawn_seed * 1664525 + 1013904223;
+                let r1 = (spawn_seed >> 8) / 16777216.0;
 
-                let ex = cos(edge_angle) * 1.2 * squash;
-                let ey = sin(edge_angle) * 1.2;
+                spawn_seed = spawn_seed * 1664525 + 1013904223;
+                let r2 = (spawn_seed >> 8) / 16777216.0;
 
-                // angle from enemy position (ex, ey) toward tower at (0, 0)
-                // undo x squash to compute true direction, then face tower
+                let edge_angle = r1 * 6.28318530718;
+                let spawn_dist = 1.18 + r2 * 0.22;
+
+                let ex = cos(edge_angle) * spawn_dist * squash;
+                let ey = sin(edge_angle) * spawn_dist;
+
                 let to_tower_x = -ex / squash;
                 let to_tower_y = -ey;
                 let dir = atan2(to_tower_y, to_tower_x);
@@ -506,14 +562,16 @@ fn main() {
                 enemies.push(Enemy { pos: float4 { ex as f32, ey as f32, 0.12, dir as f32 }, .. });
             }
 
+            let speed = (enemy_speed * dt) as f32;
             for &e in enemies {
-                e.pos.x += cos(e.pos.w) * enemy_speed * squash;
-                e.pos.y += sin(e.pos.w) * enemy_speed;
+                e.pos.x += cos(e.pos.w) * speed * squash;
+                e.pos.y += sin(e.pos.w) * speed;
             }
 
+            let speed = (tower.missile_speed * dt) as f32;
             for &b in bullets {
-                b.pos.x += cos(b.pos.w) * tower.missile_speed * squash;
-                b.pos.y += sin(b.pos.w) * tower.missile_speed;
+                b.pos.x += cos(b.pos.w) * speed * squash;
+                b.pos.y += sin(b.pos.w) * speed;
             }
 
             // collision & cleanup
@@ -546,7 +604,9 @@ fn main() {
                 let ey = it.pos.y;
                 if sqrt(ex * ex + ey * ey) < tower_radius {
                     tower_hit = true;
-                    tower.health -= it.health;
+                    if it.health > 0.0 {
+                        tower.health -= it.health;
+                    }
                 }
 
                 let dead = tower_hit || it.health <= 0.0;
@@ -574,6 +634,13 @@ fn main() {
         gfx::bind(tower_pipeline);
         gfx::uniforms(gfx::VERTEX, 0, float4 { 0.0, 0.0, tower_scale, 0.0 });
         gfx::uniforms(gfx::FRAGMENT, 0, float4 { tower.aim.x, tower.flash, 0.0, 0.0 });
+        gfx::draw(6);
+
+        // Tower Range
+        let range_quad_scale = tower.range * 2.0;
+        gfx::bind(range_pipeline);
+        gfx::uniforms(gfx::VERTEX, 0, float4 { 0.0, 0.0, range_quad_scale, 0.0 });
+        gfx::uniforms(gfx::FRAGMENT, 0, float4 { 1.0, 0.0, 0.0, 0.0 });
         gfx::draw(6);
 
         // Missiles
