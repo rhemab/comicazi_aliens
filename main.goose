@@ -255,10 +255,19 @@ let missle_tower_fragment = """
     }
     """;
 
+// tower upgrades
+enum Upgrade {
+    Range,
+    FireRate,
+    Aoe,
+    Dmg,
+    Homing,
+    RotationSpeed,
+}
+
 struct Bullet {
     pos: float4,
     hit: bool,
-    dmg: f32 = 40.0,
 }
 
 struct Enemy {
@@ -266,10 +275,24 @@ struct Enemy {
     health: f32 = 100.0,
 }
 
+struct Tower {
+    dmg:            f32 = 30.0,
+    health:         f32 = 100.0,
+    range:          f32 = 1.0,
+    aim:            float4,
+    rotation_speed: f32 = 0.06,
+    missile_speed:  f32 = 0.03,
+    fire_rate:      f32 = 0.5,
+    flash:          f32 = 0.0,
+    pod_side:       f64 = 1.0,
+    fire_cooldown:  f64,
+}
+
 struct GameState {
-    paused: bool = true,
-    level:  u32  = 1,
-    health: f32  = 100.0,
+    tokens:    u32,
+    game_over: bool,
+    paused:    bool,
+    level:     u32 = 1,
 }
 
 fn main() {
@@ -295,180 +318,253 @@ fn main() {
                                          embed_shader("frag", explosion_fragment),
                                          gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
+    // setup
     let game_state = GameState { .. };
+    let tower = Tower { .. };
 
-    let bullets: Bullet[>..] = [];
-    var aim = float4 { 1.57, 0.0, 0.0, 0.0 }; // 1.57 = up
-    let rotation_speed = 0.06;
-    let missile_speed = 0.03;
-    var pod_side: f32 = 1.0; // alternates +1.0 / -1.0
-    let tower_scale: f32 = 0.15;
-    var flash: f32 = 0.0;
+    let bullets:     Bullet[>..] = [];
+    let tower_scale: f32         = 0.15;
 
-    var enemies: Enemy[>..] = [];
-    let spawn_delay = 60;
-    var spawn_timer: i32 = 0;
+    let enemies: Enemy[>..] = [];
+    var spawn_delay: f64 = 1.0;
+    var spawn_timer: f64 = spawn_delay;
     var spawn_slot:  i32 = 0;
-    let enemy_speed: f32 = 0.012;
+    let enemy_speed: f32 = 0.006;
 
-    let fire_delay = 20;
-    var tower_cooldown = 0;
+    let explosions: float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
 
-    var explosions: float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
+    var enemies_killed: u32 = 0;
 
     // ui
-    let hud = ui::create(13.0, 2.0);
+    let ui_scale = 2.0;
+    let hud = ui::create(13.0, ui_scale);
     if hud.id == 0 { abort(ui::error()); }
     var style = ui::style(hud);
     style.window.fixed_background = ui::style_item_hide();
     ui::set_style(hud, style);
 
     while gfx::frame() {
-        ui::input_from_gfx(hud);
-        if ui::begin(hud, "HUD", ui::rect(0, 0, 320, 80),
-                     ui::WINDOW_NO_INPUT | ui::WINDOW_NO_SCROLLBAR) {
-            // ui::draw_text(hud, ui::rect(12, 12, 280, 24), stats,
-            //               ui::font(hud), ui::Color { 0, 0, 0, 0 },
-            //               ui::Color { 255, 255, 255, 255 });
-            ui::layout_row_dynamic(hud, 15.0, 1);
-            ui::label(hud, str("Level: ", game_state.level), ui::TEXT_ALIGN_LEFT);
-            ui::layout_row_dynamic(hud, 15.0, 1);
-            ui::label(hud, str("Health: ", game_state.health), ui::TEXT_ALIGN_LEFT);
-        }
-        ui::end(hud);
-
+        let dt = gfx::delta_time();
         let size = gfx::screen_size();
         let squash = (1.0) * size.y / size.x;
 
-        // auto shoot
-        if tower_cooldown > 0 {
-            tower_cooldown -= 1;
+        // game over
+        if tower.health <= 0.0 {
+            game_state.paused = true;
+            game_state.game_over = true;
         }
 
-        let tower_range = 1.0;
-        var tower_target: Enemy? = null;
-        for &e in enemies {
-            let ex = e.pos.x / squash;
-            let ey = e.pos.y;
-            if sqrt(ex * ex + ey * ey) < tower_range {
-                tower_target .= e;
-                break;
+        // level up
+        let kill_target = game_state.level * 10;
+        if enemies_killed >= kill_target {
+            game_state.paused = true;
+            game_state.level++;
+            game_state.tokens++;
+            enemies_killed = 0;
+            spawn_delay -= spawn_delay * 0.1;
+        }
+
+        // pause game
+        if gfx::key_pressed("Space") {
+            if game_state.tokens == 0 {
+                game_state.paused = !game_state.paused;
             }
         }
-        if tower_target {
-            let target_x = tower_target.pos.x / squash;
-            let target_y = tower_target.pos.y;
-            let desired = atan2(target_y, target_x);
 
-            // wrap angle difference into [-pi, pi] so it takes the shortest turn
-            var diff = desired - aim.x;
-            while diff > 3.14159265 { diff -= 6.2831853; }
-            while diff < -3.14159265 { diff += 6.2831853; }
+        ui::input_from_gfx(hud);
+        if ui::begin(hud, "HUD", ui::rect(0, 0, 800, 800),
+                     ui::WINDOW_NO_SCROLLBAR) {
+            ui::layout_row_dynamic(hud, 15.0, 1);
+            ui::label(hud, str("Level: ", game_state.level), ui::TEXT_ALIGN_LEFT);
+            ui::layout_row_dynamic(hud, 15.0, 1);
+            ui::label(hud, str("Health: ", tower.health), ui::TEXT_ALIGN_LEFT);
 
-            if abs(diff) <= rotation_speed {
-                aim.x = desired;
-            } else if diff > 0.0 {
-                aim.x += rotation_speed;
-            } else {
-                aim.x -= rotation_speed;
-            }
+            // choose upgrades
+            if game_state.paused && game_state.tokens > 0 {
+                ui::layout_row_dynamic(hud, 15.0, 1);
+                ui::label(hud, str("Choose Upgrade:"), ui::TEXT_ALIGN_LEFT);
 
-            if tower_cooldown <= 0 && abs(diff) < 0.25 {
-                let angle = aim.x;
-                let co = cos(angle);
-                let si = sin(angle);
-                let pod_x = 0.245 * tower_scale;
+                let cols = 2;
+                let txt_height = 30.0;
 
-                for side in [-1.0, 1.0] {
-                    let pod_y = side * 0.2 * tower_scale;
-                    let spawn_x = (co * pod_x - si * pod_y) * squash;
-                    let spawn_y = si * pod_x + co * pod_y;
-                    bullets.push(Bullet { pos: float4 { spawn_x as f32, spawn_y as f32, 0.1, angle }, .. });
+                // range
+                ui::layout_row_dynamic(hud, txt_height, cols);
+                if ui::button_label(hud, "+30% Range") {
+                    tower.range += tower.range * 0.3;
+                    game_state.tokens--;
+                    game_state.paused = false;
                 }
 
-                flash = 1.0;
-                tower_cooldown = fire_delay;
-            }
-        }
-        flash = max(0.0, flash - 0.12);
+                // dmg
+                ui::layout_row_dynamic(hud, txt_height, cols);
+                if ui::button_label(hud, "+20% Damage") {
+                    tower.dmg += tower.dmg * 0.2;
+                    game_state.tokens--;
+                    game_state.paused = false;
+                }
 
-        // movement
-        spawn_timer += 1;
-        if spawn_timer >= spawn_delay {
-            spawn_timer = 0;
+                // fire rate
+                ui::layout_row_dynamic(hud, txt_height, cols);
+                if ui::button_label(hud, "+20% Fire Rate") {
+                    tower.fire_rate -= 0.1;
+                    game_state.tokens--;
+                    game_state.paused = false;
+                }
 
-            // cycle around the screen perimeter outside [-1.15, 1.15]
-            let edge_angle = (spawn_slot) * 1.1;
-            spawn_slot += 1;
-
-            let ex = cos(edge_angle) * 1.2 * squash;
-            let ey = sin(edge_angle) * 1.2;
-
-            // angle from enemy position (ex, ey) toward tower at (0, 0)
-            // undo x squash to compute true direction, then face tower
-            let to_tower_x = -ex / squash;
-            let to_tower_y = -ey;
-            let dir = atan2(to_tower_y, to_tower_x);
-
-            enemies.push(Enemy { pos: float4 { ex as f32, ey as f32, 0.12, dir as f32 }, .. });
-        }
-
-        for &e in enemies {
-            e.pos.x += cos(e.pos.w) * enemy_speed * squash;
-            e.pos.y += sin(e.pos.w) * enemy_speed;
-        }
-
-        for &b in bullets {
-            b.pos.x += cos(b.pos.w) * missile_speed * squash;
-            b.pos.y += sin(b.pos.w) * missile_speed;
-        }
-
-        // collision & cleanup
-        let hit_radius:   f32 = 0.08;
-        let tower_radius: f32 = 0.08;
-
-        for bi in 0..bullets.len {
-            let bx = bullets[bi].pos.x / squash;
-            let by = bullets[bi].pos.y;
-
-            for ei in 0..enemies.len {
-                let ex = enemies[ei].pos.x / squash;
-                let ey = enemies[ei].pos.y;
-
-                if collision(bx, by, ex, ey, hit_radius) {
-                    bullets[bi].hit = true;
-                    enemies[ei].health -= bullets[bi].dmg;
-                    explosions.push(float4 { enemies[ei].pos.x, enemies[ei].pos.y, 0.11, 0.65 });
+                // barrel rotation speed
+                ui::layout_row_dynamic(hud, txt_height, cols);
+                if ui::button_label(hud, "+30% Barrel Rotation Speed") {
+                    tower.rotation_speed += tower.rotation_speed * 0.3;
+                    game_state.tokens--;
+                    game_state.paused = false;
                 }
             }
-        }
 
-        bullets.retain() {
-            abs(it.pos.x) < 1.2 && abs(it.pos.y) < 1.2 && !it.hit
+            if game_state.paused {
+                let txt = if game_state.game_over {
+                    "GAME OVER (press space)"
+                } else {
+                    "PAUSED (press space)"
+                };
+                ui::draw_text(hud, ui::rect(size.x / 4.25, 12.0, 280, 24), txt,
+                              ui::font(hud), ui::Color { 0, 0, 0, 0 },
+                              ui::Color { 255, 255, 255, 255 });
+            }
         }
+        ui::end(hud);
 
-        enemies.retain() {
-            var tower_hit = false;
-            let ex = it.pos.x / squash;
-            let ey = it.pos.y;
-            if sqrt(ex * ex + ey * ey) < tower_radius {
-                tower_hit = true;
+        if !game_state.paused {
+            // auto shoot
+            if tower.fire_cooldown > 0 {
+                tower.fire_cooldown -= dt;
             }
 
-            let dead = tower_hit || it.health <= 0.0;
+            var tower_target: Enemy? = null;
+            for &e in enemies {
+                let ex = e.pos.x / squash;
+                let ey = e.pos.y;
+                if sqrt(ex * ex + ey * ey) < tower.range {
+                    tower_target .= e;
+                    break;
+                }
+            }
+            if tower_target {
+                let target_x = tower_target.pos.x / squash;
+                let target_y = tower_target.pos.y;
+                let desired = atan2(target_y, target_x);
 
-            if dead {
-                explosions.push(float4 { it.pos.x, it.pos.y, 0.22, 1.0 });
+                // wrap angle difference into [-pi, pi] so it takes the shortest turn
+                var diff = desired - tower.aim.x;
+                while diff > 3.14159265 { diff -= 6.2831853; }
+                while diff < -3.14159265 { diff += 6.2831853; }
+
+                if abs(diff) <= tower.rotation_speed {
+                    tower.aim.x = desired;
+                } else if diff > 0.0 {
+                    tower.aim.x += tower.rotation_speed;
+                } else {
+                    tower.aim.x -= tower.rotation_speed;
+                }
+
+                if tower.fire_cooldown <= 0 && abs(diff) < 0.25 {
+                    let angle = tower.aim.x;
+                    let co = cos(angle);
+                    let si = sin(angle);
+                    let pod_x = 0.245 * tower_scale;
+
+                    for side in [-1.0, 1.0] {
+                        let pod_y = side * 0.2 * tower_scale;
+                        let spawn_x = (co * pod_x - si * pod_y) * squash;
+                        let spawn_y = si * pod_x + co * pod_y;
+                        bullets.push(Bullet { pos: float4 { spawn_x as f32, spawn_y as f32, 0.1, angle }, .. });
+                    }
+
+                    tower.flash = 1.0;
+                    tower.fire_cooldown = tower.fire_rate;
+                }
+            }
+            tower.flash = max(0.0, tower.flash - 0.12);
+
+            // movement
+            spawn_timer += dt;
+            if spawn_timer >= spawn_delay {
+                spawn_timer = 0;
+
+                // cycle around the screen perimeter outside [-1.15, 1.15]
+                let edge_angle = (spawn_slot) * 1.1;
+                spawn_slot += 1;
+
+                let ex = cos(edge_angle) * 1.2 * squash;
+                let ey = sin(edge_angle) * 1.2;
+
+                // angle from enemy position (ex, ey) toward tower at (0, 0)
+                // undo x squash to compute true direction, then face tower
+                let to_tower_x = -ex / squash;
+                let to_tower_y = -ey;
+                let dir = atan2(to_tower_y, to_tower_x);
+
+                enemies.push(Enemy { pos: float4 { ex as f32, ey as f32, 0.12, dir as f32 }, .. });
             }
 
-            !dead
-        }
+            for &e in enemies {
+                e.pos.x += cos(e.pos.w) * enemy_speed * squash;
+                e.pos.y += sin(e.pos.w) * enemy_speed;
+            }
 
-        for &exp in explosions {
-            exp.w -= 0.06;
-            exp.z += 0.008;
+            for &b in bullets {
+                b.pos.x += cos(b.pos.w) * tower.missile_speed * squash;
+                b.pos.y += sin(b.pos.w) * tower.missile_speed;
+            }
+
+            // collision & cleanup
+            let hit_radius:   f32 = 0.08;
+            let tower_radius: f32 = 0.08;
+
+            for bi in 0..bullets.len {
+                let bx = bullets[bi].pos.x / squash;
+                let by = bullets[bi].pos.y;
+
+                for ei in 0..enemies.len {
+                    let ex = enemies[ei].pos.x / squash;
+                    let ey = enemies[ei].pos.y;
+
+                    if collision(bx, by, ex, ey, hit_radius) {
+                        bullets[bi].hit = true;
+                        enemies[ei].health -= tower.dmg;
+                        explosions.push(float4 { enemies[ei].pos.x, enemies[ei].pos.y, 0.11, 0.65 });
+                    }
+                }
+            }
+
+            bullets.retain() {
+                abs(it.pos.x) < 1.2 && abs(it.pos.y) < 1.2 && !it.hit
+            }
+
+            enemies.retain() {
+                var tower_hit = false;
+                let ex = it.pos.x / squash;
+                let ey = it.pos.y;
+                if sqrt(ex * ex + ey * ey) < tower_radius {
+                    tower_hit = true;
+                    tower.health -= it.health;
+                }
+
+                let dead = tower_hit || it.health <= 0.0;
+
+                if dead {
+                    explosions.push(float4 { it.pos.x, it.pos.y, 0.22, 1.0 });
+                    enemies_killed++;
+                }
+
+                !dead
+            }
+
+            for &exp in explosions {
+                exp.w -= 0.06;
+                exp.z += 0.008;
+            }
+            explosions.retain() { it.w > 0.0 };
         }
-        explosions.retain() { it.w > 0.0 };
 
         // render
         gfx::begin_screen(float4 { 0.0, 0.0, 0.0, 1.0 });
@@ -477,7 +573,7 @@ fn main() {
         // Tower
         gfx::bind(tower_pipeline);
         gfx::uniforms(gfx::VERTEX, 0, float4 { 0.0, 0.0, tower_scale, 0.0 });
-        gfx::uniforms(gfx::FRAGMENT, 0, float4 { aim.x, flash, 0.0, 0.0 });
+        gfx::uniforms(gfx::FRAGMENT, 0, float4 { tower.aim.x, tower.flash, 0.0, 0.0 });
         gfx::draw(6);
 
         // Missiles
