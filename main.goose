@@ -293,13 +293,14 @@ struct Enemy {
 }
 
 struct Tower {
-    dmg:            f32 = 30.0,
     health:         f32 = 100.0,
+    dmg:            f32 = 30.0,
     range:          f32 = 0.6,
-    aim:            float4,
     rotation_speed: f32 = 3.25,
     missile_speed:  f32 = 0.5,
     fire_rate:      f32 = 0.5,
+    homing:         bool,
+    aim:            float4,
     flash:          f32 = 0.0,
     pod_side:       f64 = 1.0,
     fire_cooldown:  f64,
@@ -384,11 +385,11 @@ fn main() {
             game_state.level++;
             game_state.tokens++;
             enemies_killed = 0;
-            spawn_delay -= 0.125;
+            spawn_delay = max(0.125, spawn_delay - 0.125);
             tower.health += 10;
         }
 
-        // pause game
+        // pause/restart game
         if gfx::key_pressed("Space") {
             if game_state.game_over {
                 // reset game
@@ -442,12 +443,14 @@ fn main() {
                 }
 
                 // fire rate
-                ui::layout_row_dynamic(hud, txt_height, cols);
-                if ui::button_label(hud, "+20% Fire Rate") {
-                    tower.upgrades.fire_rate += 20;
-                    tower.fire_rate -= 0.1;
-                    game_state.tokens--;
-                    game_state.paused = false;
+                if tower.upgrades.fire_rate < 80 {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "+20% Fire Rate") {
+                        tower.upgrades.fire_rate += 20;
+                        tower.fire_rate -= 0.1;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
                 }
 
                 // barrel rotation speed
@@ -467,6 +470,16 @@ fn main() {
                     game_state.tokens--;
                     game_state.paused = false;
                 }
+
+                // homing
+                if !tower.homing {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "Homing Missiles") {
+                        tower.homing = true;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
+                }
             }
 
             let dmg_inc:           u8[] = str("Dmg: +", tower.upgrades.dmg, "% | ");
@@ -474,7 +487,12 @@ fn main() {
             let fire_rate_inc:     u8[] = str("Fire Rate: +", tower.upgrades.fire_rate, "% | ");
             let rotation_inc:      u8[] = str("Barrel Rotation Speed: +", tower.upgrades.rotation_speed, "% | ");
             let missile_speed_inc: u8[] = str("Missile Speed: +", tower.upgrades.missile_speed, "% | ");
-            let stats:             u8[] = str(dmg_inc, rng_inc, fire_rate_inc, rotation_inc, missile_speed_inc);
+            let stats: u8[] = if tower.homing {
+                str(dmg_inc, rng_inc, fire_rate_inc, rotation_inc, missile_speed_inc, "Homing")
+            }
+            else {
+                str(dmg_inc, rng_inc, fire_rate_inc, rotation_inc, missile_speed_inc)
+            };
             ui::draw_text(hud, ui::rect(10.0, size.y / 2.05, size.x, 12.0), stats,
                           ui::font(hud), ui::Color { 0, 0, 0, 0 },
                           ui::Color { 255, 255, 255, 255 });
@@ -581,7 +599,41 @@ fn main() {
             }
 
             let speed = (tower.missile_speed * dt) as f32;
+            let turn_speed = speed * 2.0;
             for &b in bullets {
+                if tower.homing {
+                    // find closest enemy
+                    var target: Enemy? = null;
+                    var closest_dist = 100.0;
+                    for &e in enemies {
+                        let dx = (e.pos.x - b.pos.x) / squash;
+                        let dy = e.pos.y - b.pos.y;
+                        let dist = sqrt(dx * dx + dy * dy);
+                        if dist < closest_dist {
+                            closest_dist = dist;
+                            target .= e;
+                            continue;
+                        }
+                    }
+                    if target {
+                        let dx = (target.pos.x - b.pos.x) / squash;
+                        let dy = target.pos.y - b.pos.y;
+                        let desired = atan2(dy, dx);
+
+                        // shortest angular difference in [-pi, pi]
+                        var diff = desired - b.pos.w;
+                        while diff > 3.14159265 { diff -= 6.2831853; }
+                        while diff < -3.14159265 { diff += 6.2831853; }
+
+                        if abs(diff) <= turn_speed {
+                            b.pos.w = desired;
+                        } else if diff > 0.0 {
+                            b.pos.w += turn_speed;
+                        } else {
+                            b.pos.w -= turn_speed;
+                        }
+                    }
+                }
                 b.pos.x += cos(b.pos.w) * speed * squash;
                 b.pos.y += sin(b.pos.w) * speed;
             }
