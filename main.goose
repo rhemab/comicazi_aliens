@@ -38,6 +38,70 @@ let range_fragment = """
     }
     """;
 
+let blast_fragment = """
+    layout(set = 3, binding = 0) uniform Blast { vec4 fx; };   // fx.x = progress 0..1
+    layout(location = 0) in vec2 uv;
+    layout(location = 0) out vec4 result;
+    
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    
+    float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                   mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    
+    void main() {
+        vec2 p = vec2(uv.x - 0.5, 0.5 - uv.y);
+        float t = clamp(fx.x, 0.0, 1.0);
+        float d = length(p);
+        vec2 dir = p / max(d, 0.0001);
+    
+        float maxR = 0.46;                                  // the damage radius
+        float grow = 1.0 - pow(1.0 - min(t * 1.6, 1.0), 3.0);   // fast start, slows down
+        float fade = 1.0 - smoothstep(0.5, 1.0, t);
+        float rag = 1.0 + 0.07 * (noise(dir * 3.0 + t * 2.0) - 0.5) * 2.0;   // uneven edge
+        float R = maxR * grow * rag;
+    
+        vec3 col = vec3(0.0);
+        float a = 0.0;
+    
+        // scorched, glowing ground: hot in the middle, red at the edge
+        float inside = 1.0 - smoothstep(R - 0.015, R, d);
+        float heat = noise(p * 14.0 + t * 3.0) * 0.5 + 0.5;
+        vec3 fill = mix(vec3(1.0, 0.75, 0.25), vec3(0.85, 0.1, 0.05), clamp(d / maxR, 0.0, 1.0));
+        fill *= 0.75 + 0.5 * heat;
+        col = fill;
+        a = inside * (0.25 + 0.5 * (1.0 - d / maxR)) * fade;
+    
+        // spokes of debris just behind the wave front
+        float spokes = pow(abs(cos(atan(p.y, p.x) * 9.0 + noise(dir * 4.0) * 3.0)), 20.0);
+        float band = smoothstep(R - 0.16, R - 0.01, d) * (1.0 - smoothstep(R - 0.01, R, d));
+        col = mix(col, vec3(1.0, 0.85, 0.5), spokes * band);
+        a = max(a, spokes * band * 0.8 * fade);
+    
+        // bright shockwave ring
+        float ring = exp(-pow((d - R) / 0.013, 2.0)) * (1.0 - t * 0.7);
+        col = mix(col, vec3(1.0, 0.95, 0.8), ring);
+        a = max(a, ring);
+    
+        // white flash at the moment of impact
+        float flash = exp(-d * 12.0) * (1.0 - smoothstep(0.0, 0.3, t));
+        col = mix(col, vec3(1.0), flash);
+        a = max(a, flash);
+    
+        // dashed outline marking the full damage radius
+        float dash = step(0.5, fract(atan(p.y, p.x) * 14.0 / 6.2832));
+        float outline = (1.0 - smoothstep(0.0, 0.006, abs(d - maxR))) * dash * (1.0 - fade * 0.0) * (1.0 - smoothstep(0.75, 1.0, t));
+        col = mix(col, vec3(1.0, 0.3, 0.2), outline);
+        a = max(a, outline * 0.7);
+    
+        result = vec4(col, a);
+    }
+    """;
+
 let explosion_fragment = """
     layout(set = 3, binding = 0) uniform Explosion { vec4 info; };
     layout(location = 0) in vec2 uv;
@@ -273,15 +337,6 @@ let missle_tower_fragment = """
     }
     """;
 
-// tower upgrades shown as percentages in the ui
-struct Upgrades {
-    dmg:            u32,
-    range:          u32,
-    rotation_speed: u32,
-    missile_speed:  u32,
-    fire_rate:      u32,
-}
-
 struct Bullet {
     pos: float4,
     hit: bool,
@@ -292,14 +347,27 @@ struct Enemy {
     health: f32 = 100.0,
 }
 
+// tower upgrades shown as percentages in the ui
+struct Upgrades {
+    dmg:            u32,
+    rng:            u32,
+    rotation_speed: u32,
+    missile_speed:  u32,
+    fire_rate:      u32,
+    aoe:            u32,
+    leech:          u32,
+}
+
 struct Tower {
     health:         f32 = 100.0,
     dmg:            f32 = 30.0,
-    range:          f32 = 0.6,
+    rng:            f32 = 0.6,
     rotation_speed: f32 = 3.25,
     missile_speed:  f32 = 0.5,
     fire_rate:      f32 = 0.5,
     homing:         bool,
+    aoe:            f32,
+    leech:          f32,
     aim:            float4,
     flash:          f32 = 0.0,
     pod_side:       f64 = 1.0,
@@ -337,6 +405,10 @@ fn main() {
                                          embed_shader("frag", explosion_fragment),
                                          gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
+    let blast_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
+                                   embed_shader("frag", blast_fragment),
+                                   gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
+
     let range_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
                                      embed_shader("frag", range_fragment),
                                      gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
@@ -355,6 +427,7 @@ fn main() {
     let enemy_speed: f32 = 0.25;
 
     let explosions: float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
+    let blasts:     float4[>..] = []; // { x, y, scale, life } where life goes 1.0 -> 0.0
 
     var enemies_killed: u32 = 0;
     var spawn_seed:     u32 = 1337;
@@ -385,7 +458,7 @@ fn main() {
             game_state.level++;
             game_state.tokens++;
             enemies_killed = 0;
-            spawn_delay = max(0.125, spawn_delay - 0.125);
+            spawn_delay = max(0.25, spawn_delay - 0.125);
             tower.health += 10;
         }
 
@@ -409,7 +482,7 @@ fn main() {
         }
 
         ui::input_from_gfx(hud);
-        if ui::begin(hud, "HUD", ui::rect(0, 0, size.x, size.y),
+        if ui::begin(hud, "HUD", ui::rect(0, 0, size.x / 2.0, size.y / 2.0),
                      ui::WINDOW_NO_SCROLLBAR) {
             ui::layout_row_dynamic(hud, 15.0, 1);
             ui::label(hud, str("Level: ", game_state.level), ui::TEXT_ALIGN_LEFT);
@@ -421,29 +494,33 @@ fn main() {
                 ui::layout_row_dynamic(hud, 15.0, 1);
                 ui::label(hud, str("Choose Upgrade:"), ui::TEXT_ALIGN_LEFT);
 
-                let cols = 2;
+                let cols = 4;
                 let txt_height = 30.0;
 
                 // range
-                ui::layout_row_dynamic(hud, txt_height, cols);
-                if ui::button_label(hud, "+30% Range") {
-                    tower.upgrades.range += 30;
-                    tower.range += tower.range * 0.3;
-                    game_state.tokens--;
-                    game_state.paused = false;
+                if tower.rng < 1.0 {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "+30% Range") {
+                        tower.upgrades.rng += 30;
+                        tower.rng += tower.rng * 0.3;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
                 }
 
                 // dmg
-                ui::layout_row_dynamic(hud, txt_height, cols);
-                if ui::button_label(hud, "+20% Damage") {
-                    tower.upgrades.dmg += 20;
-                    tower.dmg += tower.dmg * 0.2;
-                    game_state.tokens--;
-                    game_state.paused = false;
+                if tower.dmg < 100.0 {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "+20% Damage") {
+                        tower.upgrades.dmg += 20;
+                        tower.dmg += tower.dmg * 0.2;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
                 }
 
                 // fire rate
-                if tower.upgrades.fire_rate < 80 {
+                if tower.upgrades.fire_rate < 60 {
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if ui::button_label(hud, "+20% Fire Rate") {
                         tower.upgrades.fire_rate += 20;
@@ -454,12 +531,14 @@ fn main() {
                 }
 
                 // barrel rotation speed
-                ui::layout_row_dynamic(hud, txt_height, cols);
-                if ui::button_label(hud, "+30% Barrel Rotation Speed") {
-                    tower.upgrades.rotation_speed += 30;
-                    tower.rotation_speed += tower.rotation_speed * 0.3;
-                    game_state.tokens--;
-                    game_state.paused = false;
+                if tower.rotation_speed < 10.0 {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "+30% Barrel Rotation Speed") {
+                        tower.upgrades.rotation_speed += 30;
+                        tower.rotation_speed += tower.rotation_speed * 0.3;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
                 }
 
                 // missile speed
@@ -469,6 +548,28 @@ fn main() {
                     tower.missile_speed += tower.missile_speed * 0.2;
                     game_state.tokens--;
                     game_state.paused = false;
+                }
+
+                // aoe damage
+                if tower.upgrades.aoe < 60 {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "+20m AOE") {
+                        tower.upgrades.aoe += 20;
+                        tower.aoe += 0.2;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
+                }
+
+                // leech
+                if tower.upgrades.leech < 50 {
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if ui::button_label(hud, "+5% Leech") {
+                        tower.upgrades.leech += 5;
+                        tower.leech += 0.05;
+                        game_state.tokens--;
+                        game_state.paused = false;
+                    }
                 }
 
                 // homing
@@ -482,17 +583,32 @@ fn main() {
                 }
             }
 
-            let dmg_inc:           u8[] = str("Dmg: +", tower.upgrades.dmg, "% | ");
-            let rng_inc:           u8[] = str("Rng: +", tower.upgrades.range, "% | ");
-            let fire_rate_inc:     u8[] = str("Fire Rate: +", tower.upgrades.fire_rate, "% | ");
-            let rotation_inc:      u8[] = str("Barrel Rotation Speed: +", tower.upgrades.rotation_speed, "% | ");
-            let missile_speed_inc: u8[] = str("Missile Speed: +", tower.upgrades.missile_speed, "% | ");
-            let stats: u8[] = if tower.homing {
-                str(dmg_inc, rng_inc, fire_rate_inc, rotation_inc, missile_speed_inc, "Homing")
+            let stats = str();
+            if tower.upgrades.dmg > 0 {
+                stats.append(str("Dmg: +", tower.upgrades.dmg, "% | "));
             }
-            else {
-                str(dmg_inc, rng_inc, fire_rate_inc, rotation_inc, missile_speed_inc)
-            };
+            if tower.upgrades.rng > 0 {
+                stats.append(str("Rng: +", tower.upgrades.rng, "% | "));
+            }
+            if tower.upgrades.fire_rate > 0 {
+                stats.append(str("Fire Rate: +", tower.upgrades.fire_rate, "% | "));
+            }
+            if tower.upgrades.rotation_speed > 0 {
+                stats.append(str("Barrel Rotation Speed: +", tower.upgrades.rotation_speed, "% | "));
+            }
+            if tower.upgrades.missile_speed > 0 {
+                stats.append(str("Missile Speed: +", tower.upgrades.missile_speed, "% | "));
+            }
+            if tower.upgrades.aoe > 0 {
+                stats.append(str("AOE: +", tower.upgrades.aoe, "m | "));
+            }
+            if tower.upgrades.leech > 0 {
+                stats.append(str("Leech: +", tower.upgrades.leech, "% | "));
+            }
+            if tower.homing {
+                stats.append("Homing");
+            }
+
             ui::draw_text(hud, ui::rect(10.0, size.y / 2.05, size.x, 12.0), stats,
                           ui::font(hud), ui::Color { 0, 0, 0, 0 },
                           ui::Color { 255, 255, 255, 255 });
@@ -518,7 +634,7 @@ fn main() {
 
             // find next enemy in range
             var tower_target: Enemy? = null;
-            var best_dist = tower.range;
+            var best_dist = tower.rng;
 
             for &e in enemies {
                 let ex = e.pos.x / squash;
@@ -643,6 +759,7 @@ fn main() {
             let tower_radius: f32 = 0.08;
 
             for bi in 0..bullets.len {
+                if bullets[bi].hit { continue; }
                 let bx = bullets[bi].pos.x / squash;
                 let by = bullets[bi].pos.y;
 
@@ -654,6 +771,27 @@ fn main() {
                         bullets[bi].hit = true;
                         enemies[ei].health -= tower.dmg;
                         explosions.push(float4 { enemies[ei].pos.x, enemies[ei].pos.y, 0.11, 0.65 });
+
+                        if tower.leech > 0.0 {
+                            tower.health += tower.dmg * tower.leech;
+                        }
+
+                        if tower.aoe > 0.0 {
+                            // visual radius = 0.46 * size, so this matches tower.aoe
+                            blasts.push(float4 { enemies[ei].pos.x, enemies[ei].pos.y, tower.aoe / 0.46, 0.0 });
+
+                            for ej in 0..enemies.len {
+                                if ej == ei { continue; }
+                                if collision(ex, ey, enemies[ej].pos.x / squash, enemies[ej].pos.y, tower.aoe) {
+                                    enemies[ej].health -= tower.dmg;
+                                    explosions.push(float4 { enemies[ej].pos.x, enemies[ej].pos.y, 0.11, 0.65 });
+                                    if tower.leech > 0.0 {
+                                        tower.health += tower.dmg * tower.leech;
+                                    }
+                                }
+                            }
+                        }
+                        break;   // one bullet, one hit
                     }
                 }
             }
@@ -688,6 +826,11 @@ fn main() {
                 exp.z += 0.008;
             }
             explosions.retain() { it.w > 0.0 };
+
+            for &blast in blasts {
+                blast.z += (dt as f32) * 5.0;
+            }
+            blasts.retain() { it.z < 1.0 };
         }
 
         // render
@@ -701,7 +844,7 @@ fn main() {
         gfx::draw(6);
 
         // Tower Range
-        let range_quad_scale = tower.range * 2.0;
+        let range_quad_scale = tower.rng * 2.0;
         gfx::bind(range_pipeline);
         gfx::uniforms(gfx::VERTEX, 0, float4 { 0.0, 0.0, range_quad_scale, 0.0 });
         gfx::uniforms(gfx::FRAGMENT, 0, float4 { 1.0, 0.0, 0.0, 0.0 });
@@ -723,6 +866,14 @@ fn main() {
             gfx::draw(6);
         }
 
+        // blast
+        for blast in blasts {
+            gfx::bind(blast_pipeline);
+            gfx::uniforms(gfx::FRAGMENT, 0, float4 { blast.z, 0.0, 0.0, 0.0 });
+            gfx::uniforms(gfx::VERTEX, 0, float4 { blast.x, blast.y, tower.aoe, 0.0 });
+            gfx::draw(6);
+        }
+
         // Explosion
         gfx::bind(explosion_pipeline);
         for exp in explosions {
@@ -740,9 +891,5 @@ fn main() {
 fn collision(ax: f64, ay: f64, bx: f64, by: f64, hit_radius: f64) -> bool {
     let dx = ax - bx;
     let dy = ay - by;
-    if sqrt(dx * dx + dy * dy) < hit_radius {
-        return true;
-    }
-
-    false
+    dx * dx + dy * dy < hit_radius * hit_radius
 }
