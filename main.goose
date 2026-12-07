@@ -13,6 +13,8 @@ import missile_tower_fragment;
 import sniper_tower_fragment;
 import sniper_bullet;
 
+let ROBOTO: const u8[:] = embed_file("Roboto-Regular.ttf");
+
 struct Bullet {
     pos: float4,
     hit: bool,
@@ -126,27 +128,16 @@ fn main() {
     };
 
     // ui
-    let ui_scale = 2.0;
-    let hud = ui::create(13.0, ui_scale);
+    let ui_scale = 2.5;
+    var hud = ui::create_from_memory(ROBOTO, 16.0);
+    ui::set_scale(hud, ui_scale);
     if hud.id == 0 { abort(ui::error()); }
     var style = ui::style(hud);
     style.window.fixed_background = ui::style_item_hide();
     ui::set_style(hud, style);
 
-    // fps
-    var fps = 0;
-    var fps_timer = 1.0;
-    var frame_count = 0;
-
     while gfx::frame() {
-        frame_count++;
         let dt = gfx::delta_time();
-        fps_timer -= dt;
-        if fps_timer <= 0 {
-            fps = frame_count;
-            frame_count = 0;
-            fps_timer = 1.0;
-        }
         let size = gfx::screen_size();
         let squash = (1.0) * size.y / size.x;
 
@@ -188,10 +179,8 @@ fn main() {
         }
 
         ui::input_from_gfx(hud);
-        if ui::begin(hud, "HUD", ui::rect(0, 0, size.x / 2.0, size.y / 2.0),
+        if ui::begin(hud, "HUD", ui::rect(0, 0, size.x / ui_scale, size.y / ui_scale),
                      ui::WINDOW_NO_SCROLLBAR) {
-            ui::layout_row_dynamic(hud, 15.0, 1);
-            ui::label(hud, str("FPS: ", fps), ui::TEXT_ALIGN_LEFT);
             ui::layout_row_dynamic(hud, 15.0, 1);
             ui::label(hud, str("Level: ", game.level), ui::TEXT_ALIGN_LEFT);
             ui::layout_row_dynamic(hud, 15.0, 1);
@@ -319,7 +308,7 @@ fn main() {
                 stats.append("Homing");
             }
 
-            ui::draw_text(hud, ui::rect(10.0, size.y / 2.05, size.x, 12.0), stats,
+            ui::draw_text(hud, ui::rect(10.0, size.y / 2.6, size.x, 12.0), stats,
                           ui::font(hud), ui::Color { 0, 0, 0, 0 },
                           ui::Color { 200, 200, 200, 200 });
 
