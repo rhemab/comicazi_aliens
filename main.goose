@@ -65,7 +65,7 @@ root struct GameState {
     tokens:         u32,
     game_over:      bool,
     paused:         bool,
-    level:          u32 = 1,
+    level:          u32,
     spawn_delay:    f64 = 1.5,
     spawn_timer:    f64,
     spawn_slot:     i32,
@@ -120,7 +120,7 @@ fn main() {
                                      gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
     // setup
-    var game = GameState {
+    let game = GameState {
         towers: [Tower { .. }],
         ..
     };
@@ -133,8 +133,20 @@ fn main() {
     style.window.fixed_background = ui::style_item_hide();
     ui::set_style(hud, style);
 
+    // fps
+    var fps = 0;
+    var fps_timer = 1.0;
+    var frame_count = 0;
+
     while gfx::frame() {
+        frame_count++;
         let dt = gfx::delta_time();
+        fps_timer -= dt;
+        if fps_timer <= 0 {
+            fps = frame_count;
+            frame_count = 0;
+            fps_timer = 1.0;
+        }
         let size = gfx::screen_size();
         let squash = (1.0) * size.y / size.x;
 
@@ -145,13 +157,13 @@ fn main() {
         }
 
         // level up
-        let kill_target = game.level * 10;
+        let kill_target = max(10, game.level * 10);
         if game.enemies_killed >= kill_target {
             game.paused = true;
             game.level++;
             game.tokens++;
             game.enemies_killed = 0;
-            game.spawn_delay = max(0.125, game.spawn_delay - 0.125);
+            game.spawn_delay = max(0.0, game.spawn_delay - 0.125);
             game.towers[0].health += 10;
 
             // if game.level == 10 {
@@ -178,6 +190,8 @@ fn main() {
         ui::input_from_gfx(hud);
         if ui::begin(hud, "HUD", ui::rect(0, 0, size.x / 2.0, size.y / 2.0),
                      ui::WINDOW_NO_SCROLLBAR) {
+            ui::layout_row_dynamic(hud, 15.0, 1);
+            ui::label(hud, str("FPS: ", fps), ui::TEXT_ALIGN_LEFT);
             ui::layout_row_dynamic(hud, 15.0, 1);
             ui::label(hud, str("Level: ", game.level), ui::TEXT_ALIGN_LEFT);
             ui::layout_row_dynamic(hud, 15.0, 1);
@@ -236,7 +250,7 @@ fn main() {
                 }
 
                 // missile speed
-                if game.towers[0].upgrades.aoe < 200 {
+                if game.towers[0].upgrades.speed < 200 {
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+20% Missile Speed") {
                         game.towers[0].upgrades.speed += 20;
@@ -258,11 +272,11 @@ fn main() {
                 }
 
                 // leech
-                if game.towers[0].upgrades.leech < 50 {
+                if game.towers[0].upgrades.leech < 10 {
                     ui::layout_row_dynamic(hud, txt_height, cols);
-                    if hud.button_label("+5% Leech") {
-                        game.towers[0].upgrades.leech += 5;
-                        game.towers[0].leech += 0.05;
+                    if hud.button_label("+2% Leech") {
+                        game.towers[0].upgrades.leech += 2;
+                        game.towers[0].leech += 0.02;
                         game.tokens--;
                         game.paused = false;
                     }
@@ -490,13 +504,18 @@ fn main() {
                     let ey = game.enemies[ei].pos.y;
 
                     if collision(bx, by, ex, ey, hit_radius) {
+                        let dmg = if game.towers[0].dmg >= game.enemies[ei].health {
+                            game.enemies[ei].health
+                        } else {
+                            game.towers[0].dmg
+                        };
+                        if game.towers[0].leech > 0.0 {
+                            game.towers[0].health += dmg * game.towers[0].leech;
+                        }
+
                         game.missiles[bi].hit = true;
                         game.enemies[ei].health -= game.towers[0].dmg;
                         game.explosions.push(float4 { game.enemies[ei].pos.x, game.enemies[ei].pos.y, 0.11, 0.65 });
-
-                        if game.towers[0].leech > 0.0 {
-                            game.towers[0].health += game.towers[0].dmg * game.towers[0].leech;
-                        }
 
                         if game.towers[0].aoe > 0.0 {
                             // visual radius = 0.46 * size, so this matches game.towers[0].aoe
@@ -680,5 +699,5 @@ fn restart(game: GameState&) {
     game.paused = false;
     game.game_over = false;
     game.tokens = 0;
-    game.level = 1;
+    game.level = 0;
 }
