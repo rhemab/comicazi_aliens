@@ -4,14 +4,11 @@ import vec;
 import gfx;
 
 import tex_vertex;
-import range_fragment;
 import blast_fragment;
 import explotion_fragment;
 import enemy_fragment;
 import missile_fragment;
 import missile_tower_fragment;
-import sniper_tower_fragment;
-import sniper_bullet;
 
 let ROBOTO: const u8[:] = embed_file("Roboto-Regular.ttf");
 
@@ -36,11 +33,11 @@ struct Upgrades {
     fire_rate:      u32,
     aoe:            u32,
     leech:          u32,
+    spray:          bool,
 }
 
 enum TowerKind {
     Missile,
-    Sniper,
 }
 
 struct Tower {
@@ -55,6 +52,7 @@ struct Tower {
     homing:         bool,
     aoe:            f32,
     leech:          f32,
+    spray:          bool,
     aim:            float4,
     flash:          f32 = 0.0,
     pod_side:       f64 = 1.0,
@@ -79,7 +77,6 @@ root struct GameState {
     spawn_seed:     u32 = 1337,
     towers:         Tower[>..],
     missiles:       Bullet[>..] = [],
-    bullets:        Bullet[>..] = [],
 }
 
 fn main() {
@@ -92,14 +89,6 @@ fn main() {
     let missile_tower_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
                                embed_shader("frag", missle_tower_fragment),
                                gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
-
-    let sniper_tower_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
-                               embed_shader("frag", sniper_tower_fragment),
-                               gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
-
-    let sniper_bullet_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
-                                     embed_shader("frag", sniper_bullet_fragment),
-                                     gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
     let missile_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
                                      embed_shader("frag", missle_fragment),
@@ -116,10 +105,6 @@ fn main() {
     let blast_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
                                    embed_shader("frag", blast_fragment),
                                    gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
-
-    let range_pipeline = gfx::pipeline(embed_shader("vert", tex_vertex),
-                                     embed_shader("frag", range_fragment),
-                                     gfx::PipelineDesc { blend: gfx::BLEND_ALPHA });
 
     // setup
     let game = GameState {
@@ -156,10 +141,6 @@ fn main() {
             game.enemies_killed = 0;
             game.spawn_delay = max(0.0, game.spawn_delay - 0.125);
             game.towers[0].health += 10;
-
-            // if game.level == 10 {
-            //     towers.push(new_sniper());
-            // }
         }
 
         // pause/new game
@@ -193,9 +174,11 @@ fn main() {
 
                 let cols = 4;
                 let txt_height = 30.0;
+                var upgrades_available = false;
 
                 // range
                 if game.towers[0].rng < 1.0 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+30% Range") {
                         game.towers[0].upgrades.rng += 30;
@@ -207,6 +190,7 @@ fn main() {
 
                 // dmg
                 if game.towers[0].dmg < 100.0 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+20% Damage") {
                         game.towers[0].upgrades.dmg += 20;
@@ -218,6 +202,7 @@ fn main() {
 
                 // fire rate
                 if game.towers[0].upgrades.fire_rate < 60 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+20% Fire Rate") {
                         game.towers[0].upgrades.fire_rate += 20;
@@ -229,6 +214,7 @@ fn main() {
 
                 // barrel rotation speed
                 if game.towers[0].rotation_speed < 10.0 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+30% Barrel Rotation Speed") {
                         game.towers[0].upgrades.rotation_speed += 30;
@@ -240,6 +226,7 @@ fn main() {
 
                 // missile speed
                 if game.towers[0].upgrades.speed < 200 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+20% Missile Speed") {
                         game.towers[0].upgrades.speed += 20;
@@ -251,6 +238,7 @@ fn main() {
 
                 // aoe damage
                 if game.towers[0].upgrades.aoe < 20 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+20m AOE") {
                         game.towers[0].upgrades.aoe += 20;
@@ -262,6 +250,7 @@ fn main() {
 
                 // leech
                 if game.towers[0].upgrades.leech < 10 {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("+2% Leech") {
                         game.towers[0].upgrades.leech += 2;
@@ -273,12 +262,29 @@ fn main() {
 
                 // homing
                 if !game.towers[0].homing {
+                    upgrades_available = true;
                     ui::layout_row_dynamic(hud, txt_height, cols);
                     if hud.button_label("Homing Missiles") {
                         game.towers[0].homing = true;
                         game.tokens--;
                         game.paused = false;
                     }
+                }
+
+                // spray
+                if !game.towers[0].spray {
+                    upgrades_available = true;
+                    ui::layout_row_dynamic(hud, txt_height, cols);
+                    if hud.button_label("Spray") {
+                        game.towers[0].spray = true;
+                        game.tokens--;
+                        game.paused = false;
+                    }
+                }
+
+                // no upgrades available
+                if !upgrades_available {
+                    game.paused = false;
                 }
             }
 
@@ -371,7 +377,7 @@ fn main() {
 
                         match tower.kind {
                             Missile => {
-                                if angle == desired {
+                                if angle == desired || tower.spray {
                                     let co = cos(angle);
                                     let si = sin(angle);
                                     let pod_x = 0.245 * tower.tower_scale;
@@ -382,13 +388,6 @@ fn main() {
                                         let spawn_y = tower.pos.y + si * pod_x + co * pod_y;
                                         game.missiles.push(Bullet { pos: float4 { spawn_x as f32, spawn_y as f32, 0.1, angle }, spd: tower.speed, dmg: tower.dmg, .. });
                                     }
-                                    fired = true;
-                                }
-                            },
-                            Sniper => {
-                                if angle == desired {
-                                    let bullet_scale = 0.2;
-                                    game.bullets.push(Bullet { pos: float4 { tower.pos.x, tower.pos.y, bullet_scale, angle }, spd: tower.speed, dmg: tower.dmg, .. });
                                     fired = true;
                                 }
                             },
@@ -473,12 +472,6 @@ fn main() {
                 b.pos.y += sin(b.pos.w) * speed;
             }
 
-            for &b in game.bullets {
-                let spd = (b.spd * dt) as f32;
-                b.pos.x += cos(b.pos.w) * spd * squash;
-                b.pos.y += sin(b.pos.w) * spd;
-            }
-
             // collision & cleanup
             let hit_radius:   f32 = 0.08;
             let tower_radius: f32 = 0.08;
@@ -526,30 +519,7 @@ fn main() {
                 }
             }
 
-            for bi in 0..game.bullets.len {
-                if game.bullets[bi].hit { continue; }
-                let bx = game.bullets[bi].pos.x / squash;
-                let by = game.bullets[bi].pos.y;
-
-                for ei in 0..game.enemies.len {
-                    let ex = game.enemies[ei].pos.x / squash;
-                    let ey = game.enemies[ei].pos.y;
-
-                    if collision(bx, by, ex, ey, hit_radius) {
-                        game.bullets[bi].hit = true;
-                        game.enemies[ei].health -= game.bullets[bi].dmg;
-                        game.explosions.push(float4 { game.enemies[ei].pos.x, game.enemies[ei].pos.y, 0.11, 0.65 });
-
-                        break;
-                    }
-                }
-            }
-
             game.missiles.retain() {
-                abs(it.pos.x) < 1.2 && abs(it.pos.y) < 1.2 && !it.hit
-            }
-
-            game.bullets.retain() {
                 abs(it.pos.x) < 1.2 && abs(it.pos.y) < 1.2 && !it.hit
             }
 
@@ -598,21 +568,7 @@ fn main() {
                     gfx::uniforms(gfx::FRAGMENT, 0, float4 { tower.aim.x, tower.flash, 0.0, 0.0 });
                     gfx::draw(6);
                 },
-                Sniper => {
-                    gfx::bind(sniper_tower_pipeline);
-                    gfx::uniforms(gfx::VERTEX, 0, float4 { tower.pos.x, tower.pos.y, 0.2, 0.0 });
-                    gfx::uniforms(gfx::FRAGMENT, 0, float4 { tower.aim.x, tower.flash, 0.0, 0.0 });
-                    gfx::draw(6);
-                },
             }
-        }
-
-        // Sniper Bullets
-        gfx::bind(sniper_bullet_pipeline);
-        for b in game.bullets {
-            gfx::uniforms(gfx::VERTEX, 0, b.pos);
-            gfx::uniforms(gfx::FRAGMENT, 0, float4 { b.pos.w, 0.0, 0.0, 0.0 });
-            gfx::draw(6);
         }
 
         // Missiles
@@ -659,23 +615,10 @@ fn collision(ax: f64, ay: f64, bx: f64, by: f64, hit_radius: f64) -> bool {
     dx * dx + dy * dy < hit_radius * hit_radius
 }
 
-fn new_sniper() -> Tower {
-    Tower {
-        kind:      TowerKind.Sniper,
-        pos:       float2 { 0.5, 0.0 },
-        dmg:       100.0,
-        rng:       1.0,
-        speed:     3.0,
-        fire_rate: 1.0,
-        ..
-    }
-}
-
 fn restart(game: GameState&) {
     game.towers.clear();
     game.enemies.clear();
     game.missiles.clear();
-    game.bullets.clear();
     game.explosions.clear();
     game.blasts.clear();
 
