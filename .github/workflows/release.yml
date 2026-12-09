@@ -39,10 +39,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Install goose compiler
+        - name: Install goose compiler
         shell: bash
         env:
-          GOOSE_VERSION: v2026.6 # update to the release tag you want
+          GOOSE_VERSION: v2026.6
         run: |
           set -euo pipefail
           curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-${{ matrix.goose_os }}-${{ matrix.goose_arch }}.tar.gz" -o goose.tar.gz
