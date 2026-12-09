@@ -29,8 +29,6 @@ jobs:
           - os: windows-latest
             goose_os: windows
             goose_arch: x64
-            target: windows-x64
-            out_bin: comicazi_aliens.exe
             archive_type: zip
 
     runs-on: ${{ matrix.os }}
@@ -48,7 +46,7 @@ jobs:
           curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-${{ matrix.goose_os }}-${{ matrix.goose_arch }}.tar.gz" -o goose.tar.gz
           mkdir -p "$HOME/.local/bin"
           tar -xzf goose.tar.gz -C "$HOME/.local/bin"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin/goose" >> "$GITHUB_PATH"
 
       - name: Build native executable
         shell: bash
