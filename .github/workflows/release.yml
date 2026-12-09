@@ -39,7 +39,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-        - name: Install goose compiler
+      - name: Install goose compiler
         shell: bash
         env:
           GOOSE_VERSION: v2026.6
