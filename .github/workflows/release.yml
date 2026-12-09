@@ -1,12 +1,13 @@
-name: Release
+name: Build and release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
 
-permissions:
-  contents: write
+env:
+  GOOSE_VERSION: v2026.6
+  PROGRAM: myprogram   # name used for the release binaries
 
 jobs:
   build:
@@ -14,63 +15,64 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            goose_os: darwin
-            goose_arch: arm64
-            target: macos-arm64
-            out_bin: comicazi_aliens
-            archive_type: tar.gz
           - os: ubuntu-latest
-            goose_os: linux
-            goose_arch: x64
             target: linux-x64
-            out_bin: comicazi_aliens
-            archive_type: tar.gz
+            archive: tar.gz
+            exe: ""
+          - os: macos-latest
+            target: macos-arm64      # check the exact asset name on the goose release page
+            archive: tar.gz
+            exe: ""
           - os: windows-latest
-            goose_os: windows
-            goose_arch: x64
-            archive_type: zip
-
+            target: windows-x64      # check the exact asset name and extension (zip?)
+            archive: zip
+            exe: ".exe"
     runs-on: ${{ matrix.os }}
-
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install goose compiler
-        shell: bash
-        env:
-          GOOSE_VERSION: v2026.6
+      - name: Download goose compiler
         run: |
-          set -euo pipefail
-          curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-${{ matrix.goose_os }}-${{ matrix.goose_arch }}.tar.gz" -o goose.tar.gz
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf goose.tar.gz -C "$HOME/.local/bin"
-          BIN_PATH="$(find "$HOME/.local/bin" -type f \( -name "goose" -o -name "goose.exe" \) | head -n 1)"
-          test -n "$BIN_PATH"
-          chmod +x "$BIN_PATH"
-          ln -sf "$BIN_PATH" "$HOME/.local/bin/$(basename "$BIN_PATH")"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          url="https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-${{ matrix.target }}.${{ matrix.archive }}"
+          curl -fsSL -o goose-archive "$url"
+          mkdir goose-dist
+          tar -xf goose-archive -C goose-dist   # bsdtar on Windows also handles zip
+          echo "GOOSE_DIR=$(cd goose-dist/* && pwd)" >> "$GITHUB_ENV"
 
-      - name: Build native executable
-        shell: bash
+      - name: Compile
         run: |
-          goose build main.goose -o "${{ matrix.out_bin }}"
+          "$GOOSE_DIR/goose" build main.goose
+          mkdir -p dist
+          # Adjust if your goose version names or places the output differently
+          mv "main${{ matrix.exe }}" "dist/${PROGRAM}-${{ matrix.target }}${{ matrix.exe }}"
 
-      - name: Package artifact (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          tar -czf "comicazi_aliens-${{ matrix.target }}.tar.gz" "${{ matrix.out_bin }}"
-
-      - name: Package artifact (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "${{ matrix.out_bin }}" -DestinationPath "comicazi_aliens-${{ matrix.target }}.zip"
-
-      - name: Upload release asset
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            comicazi_aliens-${{ matrix.target }}.tar.gz
-            comicazi_aliens-${{ matrix.target }}.zip
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          gh release create "${{ github.ref_name }}" * \
+            --repo "${{ github.repository }}" \
+            --title "${{ github.ref_name }}" \
+            --generate-notes
