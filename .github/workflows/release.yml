@@ -7,7 +7,7 @@ on:
 
 env:
   GOOSE_VERSION: v2026.6
-  PROGRAM: myprogram   # name used for the release binaries
+  PROGRAM: Comicazi_Aliens   # name used for the release binaries
 
 jobs:
   build:
@@ -39,7 +39,12 @@ jobs:
           url="https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-${{ matrix.target }}.${{ matrix.archive }}"
           curl -fsSL -o goose-archive "$url"
           mkdir goose-dist
-          tar -xf goose-archive -C goose-dist   # bsdtar on Windows also handles zip
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            # Git Bash's GNU tar can't read zip; 7z is preinstalled on Windows runners
+            7z x -y goose-archive -ogoose-dist > /dev/null
+          else
+            tar -xf goose-archive -C goose-dist
+          fi
           echo "GOOSE_DIR=$(cd goose-dist/* && pwd)" >> "$GITHUB_ENV"
 
       - name: Compile
