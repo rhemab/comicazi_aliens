@@ -46,7 +46,11 @@ jobs:
           curl -fsSL "https://github.com/aardappel/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_VERSION}-${{ matrix.goose_os }}-${{ matrix.goose_arch }}.tar.gz" -o goose.tar.gz
           mkdir -p "$HOME/.local/bin"
           tar -xzf goose.tar.gz -C "$HOME/.local/bin"
-          echo "$HOME/.local/bin/goose" >> "$GITHUB_PATH"
+          BIN_PATH="$(find "$HOME/.local/bin" -type f \( -name "goose" -o -name "goose.exe" \) | head -n 1)"
+          test -n "$BIN_PATH"
+          chmod +x "$BIN_PATH"
+          ln -sf "$BIN_PATH" "$HOME/.local/bin/$(basename "$BIN_PATH")"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Build native executable
         shell: bash
